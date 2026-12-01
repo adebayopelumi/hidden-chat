@@ -1,17 +1,72 @@
 # Hidden Chat
 
-A floating AI assistant for macOS that stays out of screen sharing, screenshots and recordings. It can listen to your calls, read your screen, and answer with Claude or ChatGPT.
+**An AI assistant only you can see.**
+
+Hidden Chat is a native Mac app that listens to your calls, reads your screen and answers with Claude or ChatGPT, in a window that never appears in screen sharing, screenshots or recordings.
 
 ![Hidden Chat answering a question heard on a call](docs/screenshot.png)
 
-## What it does
+Swift · AppKit · ScreenCaptureKit · Apple Speech · Vision · Claude API · OpenAI API
 
-- **Chat** with Claude or ChatGPT in a window that doesn't appear when you share your screen.
-- **Listen** turns your microphone ("Me") and your Mac's sound, such as the other people on a call ("Them"), into a live transcript. Speech recognition runs on your Mac.
-- **Auto-answer** replies when someone asks a question or makes a request out loud, like "what's the difference between a process and a thread?" or "write me a logistic regression model from scratch".
-- **Watch screen** spots questions on your screen and outlines them, with a **Solve** button.
-- **Select area** watches part of the screen and answers questions that appear there.
-- **Your files (Claude only):** Claude can find and read files on your Mac, and asks before writing a file or running a command.
+## Overview
+
+On a call, looking something up means switching apps, typing out the question and reading the answer while people wait. If you're sharing your screen, everyone watches you do it.
+
+Hidden Chat does the listening and reading for you. It transcribes both sides of the call, spots questions and requests as they're said, and streams an answer into a private window that screen sharing can't capture.
+
+| 4,100 | 0 | 100% | 2 |
+|:---:|:---:|:---:|:---:|
+| lines of native Swift code | third-party libraries, only Apple frameworks | of speech and screen text recognised on the Mac | AI providers, switchable: Claude and ChatGPT |
+
+## Invisible when you share your screen
+
+![On your screen, Hidden Chat sits beside a document. In the screen share, that spot is empty.](docs/screen-share.png)
+
+macOS leaves every Hidden Chat window out of screen capture, so your screen share, screenshots and recordings show what's behind it. It takes one AppKit setting, `window.sharingType = .none`, applied to every window the app opens: the chat, the question highlights, the area picker and its dialogs.
+
+## Listen and auto-answer
+
+<img src="docs/listen.png" width="620" alt="The chat window with numbered markers on the transcript, the detected question, the files Claude read, and the answer">
+
+1. **Live transcript.** Your microphone ("Me") and the call's audio ("Them") are transcribed separately, on the Mac.
+2. **Question spotted.** A question, or a request like "write me a logistic regression model from scratch", is sent to the AI by itself.
+3. **Uses your notes.** With Claude, it can search and read your files for context. It asks before writing a file or running a command.
+4. **Answer streams in.** Formatted answers, with lists and code, appear word by word so you can start reading at once.
+
+## Screen tools
+
+![Watch screen outlines a question with a Solve button, Select area watches a dragged box, and Settings offers Claude or ChatGPT](docs/screen-tools.png)
+
+- **Watch screen** reads the text on screen with Apple's on-device text recognition, outlines the questions it finds, and adds a **Solve** button beside each one.
+- **Select area:** drag over part of the screen, such as a chat, a quiz or a document, and new questions that appear there are answered as they arrive.
+- **Your choice of AI:** pick Claude or ChatGPT and paste your own API key. Keys stay on the Mac, and requests go straight to the provider with no server in between.
+
+## How it works
+
+![Microphone and call audio go through speech recognition, the screen through text recognition. Both feed a detector that sends questions to Claude or ChatGPT, which streams the answer into the hidden window.](docs/how-it-works.png)
+
+Audio is never uploaded. Only the question, the recent transcript and, when you use the screen tools, screen text or a screenshot go to the AI provider you chose.
+
+## Engineering highlights
+
+- **Faster, cleaner transcripts.** The app runs its own voice detection, with a noise floor that adapts to the room. It closes each sentence 0.8 s after the speaker stops, rather than waiting seconds for the recognizer, and is tuned so breaths don't split sentences. On a set of computer-voiced test recordings, the word error rate fell from 1.9–3.8% to 0%.
+- **Knows a question from small talk.** It picks up questions and spoken requests ("write me…", "explain…"), and ignores everyday call phrases like "give me a second" or "tell me when you're ready". All 32 phrases in its test set are handled correctly.
+- **Streaming answers.** Replies stream from Claude and OpenAI as they're generated (server-sent events over URLSession), so the first words show up while the rest is still being written. Press ⌘. to stop a long answer.
+- **Safe access to files.** Claude gets 5 tools: search, list and read files (PDFs included), write a file, and run a command. Writing a file or running a command always waits for your approval.
+- **Light on the Mac.** The screen is read only when it changes, at most once a second, and text recognition runs on the Mac. The call-audio capture asks for a tiny 2×2 video frame, so it costs almost nothing.
+- **Private by design.** No server in between, and audio never leaves the Mac. See [Privacy](#privacy).
+
+## Built with
+
+| Part | Used for |
+|---|---|
+| **Swift and AppKit** | Custom dark interface, no web views |
+| **ScreenCaptureKit** | Call audio and screen frames |
+| **Apple Speech** (SpeechAnalyzer) | On-device live transcription |
+| **Vision** | On-device text recognition |
+| **AVFoundation** | Microphone capture and audio conversion |
+| **PDFKit** | Lets Claude read PDF files |
+| **Claude and OpenAI APIs** | Streaming, tool use, image input |
 
 ## Requirements
 
@@ -69,3 +124,7 @@ The build script installs the app in your Applications folder, and replaces it e
 - Speech is turned into text on your Mac. Audio is never uploaded.
 - When it answers, Hidden Chat sends your question, the recent transcript, and text or images from your screen (when you use Watch screen or Select area) to the provider you chose, Anthropic or OpenAI. Apart from macOS downloading its speech model once, it talks to no other servers.
 - API keys are saved only on your Mac, in `~/Library/Application Support/HiddenWindow/config.json`, readable only by your user account.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
