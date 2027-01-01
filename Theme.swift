@@ -1,7 +1,8 @@
 import AppKit
 
-// The look of Hidden Chat: a black and purple chat app (sidebar, question bubbles, formatted answers, a
-// floating input with a purple send button), with the editorial serif from DESIGN.md for headlines.
+// The look of Hidden Chat: smoked glass and purple. Whatever is behind the window shows through faintly
+// (a drop-down menu, question bubbles, formatted answers, a floating input with a purple send button), with the
+// editorial serif from DESIGN.md for headlines.
 
 extension NSColor {
     convenience init(hex: UInt32, alpha: CGFloat = 1) {
@@ -11,28 +12,35 @@ extension NSColor {
 }
 
 enum Theme {
-    // Black, with a faint violet tint so the purple sits naturally. Darkest to lightest.
-    static let sidebar = NSColor(hex: 0x09080c)
-    static let main = NSColor(hex: 0x0e0d12)
-    static let raised = NSColor(hex: 0x16141c)       // the input box
-    static let bubble = NSColor(hex: 0x1e1b27)       // the user's messages
-    static let selected = NSColor(hex: 0x221e2e)     // a highlighted sidebar row
-    static let hover = NSColor(hex: 0x17151e)
-    static let well = NSColor(hex: 0x050407)         // segmented control track, code blocks
-    static let divider = NSColor(hex: 0x1d1a25)
-    static let border = NSColor(hex: 0x2a2635)
-    static let borderStrong = NSColor(hex: 0x3a3449)
+    // The glass: how much of the frosting covers what's behind (less = clearer), and the smoky violet
+    // shade over it (more = darker). The shade is what keeps text readable over a white page.
+    static let frost: CGFloat = 0.86
+    static let main = NSColor(hex: 0x181227, alpha: 0.42)
+    // Everything on the glass is a lighter or darker layer of it, so the background carries through.
+    static let raised = NSColor(white: 1, alpha: 0.07)       // the input box
+    static let bubble = NSColor(white: 1, alpha: 0.11)       // the user's messages
+    static let selected = NSColor(white: 1, alpha: 0.12)     // a highlighted menu row
+    static let hover = NSColor(white: 1, alpha: 0.06)
+    static let well = NSColor(white: 0, alpha: 0.30)         // segmented control track, code blocks
+    static let divider = NSColor(white: 1, alpha: 0.08)
+    static let border = NSColor(white: 1, alpha: 0.14)
+    static let borderStrong = NSColor(white: 1, alpha: 0.20)
+    // For small pieces that float on the screen by themselves, with no glass under them.
+    static let solid = NSColor(hex: 0x0e0d12)
+    static let solidRaised = NSColor(hex: 0x16141c)
+    static let menu = NSColor(hex: 0x1a1626)         // drops down over the conversation, whose words mustn't show through
     // Text
-    static let text = NSColor(hex: 0xefecf6)
-    static let body = NSColor(hex: 0xcdc8d9)         // answers
-    static let muted = NSColor(hex: 0x958fa6)
-    static let faint = NSColor(hex: 0x5f596e)
+    static let text = NSColor(hex: 0xffffff)
+    static let body = NSColor(hex: 0xfcfbfe)         // answers
+    static let muted = NSColor(hex: 0xe2ddec)
+    static let faint = NSColor(hex: 0xd0cadd)
     // Purple accent
     static let accent = NSColor(hex: 0x8b5cf6)
     static let accentLight = NSColor(hex: 0xa78bfa)
+    static let accentText = NSColor(hex: 0xd4c8ff)   // purple words and small icons, light enough for the glass
     static let accentDeep = NSColor(hex: 0x6d28d9)
-    static let link = NSColor(hex: 0xb79cff)
-    static let error = NSColor(hex: 0xff6b8b)
+    static let link = NSColor(hex: 0xd4c8ff)
+    static let error = NSColor(hex: 0xffb8c6)
     static let selection = NSColor(hex: 0x3b2d63)
 
     // Fonts. DESIGN.md's PP Editorial Old / Inter / JetBrains Mono are used when installed,
@@ -65,11 +73,28 @@ enum Theme {
         return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config)
     }
 
+    /// A soft dark glow behind words, so they stay readable when something bright shows through the glass.
+    static let halo: NSShadow = {
+        let s = NSShadow()
+        s.shadowColor = NSColor(hex: 0x0c0816, alpha: 0.6)
+        s.shadowBlurRadius = 4
+        s.shadowOffset = .zero
+        return s
+    }()
+
+    /// Puts the glow behind whatever `view` draws.
+    @discardableResult
+    static func withHalo<V: NSView>(_ view: V) -> V {
+        view.wantsLayer = true
+        view.shadow = halo
+        return view
+    }
+
     static func label(_ text: String, _ font: NSFont, _ color: NSColor) -> NSTextField {
         let l = NSTextField(labelWithString: text)
         l.font = font
         l.textColor = color
-        return l
+        return withHalo(l)
     }
 
     static func icon(_ name: String, size: CGFloat, color: NSColor, weight: NSFont.Weight = .regular) -> NSImageView {
@@ -143,12 +168,34 @@ final class FieldBox: SurfaceView {
     }
 }
 
-/// Fades the bottom of the conversation into the background above the input box.
-final class FadeView: NSView {
-    var color = Theme.main
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func draw(_ dirtyRect: NSRect) {
-        NSGradient(starting: color.withAlphaComponent(0), ending: color)?.draw(in: bounds, angle: -90)
+/// Frosted glass filling a window: a soft blur of whatever is behind it. The window's content goes on top.
+final class GlassView: NSVisualEffectView {
+    init() {
+        super.init(frame: .zero)
+        material = .hudWindow
+        blendingMode = .behindWindow
+        state = .active  // stay glass while another app is in front, which is most of the time
+        alphaValue = Theme.frost
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// Makes `window` see-through and lays the glass behind everything in `content`, with `shade` over it
+    /// (nil when the views in `content` bring their own).
+    static func install(in window: NSWindow, behind content: NSView, shade: NSColor? = nil) {
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        var below: NSView?
+        for layer in [GlassView(), shade.map { SurfaceView(fill: $0) }].compactMap({ $0 }) as [NSView] {
+            layer.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(layer, positioned: below == nil ? .below : .above, relativeTo: below)
+            NSLayoutConstraint.activate([
+                layer.topAnchor.constraint(equalTo: content.topAnchor),
+                layer.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+                layer.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+                layer.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            ])
+            below = layer
+        }
     }
 }
 
@@ -175,6 +222,7 @@ class ClickableView: FlippedView {
     private(set) var hovered = false
     private(set) var pressed = false
 
+    override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func resetCursorRects() { if isEnabled { addCursorRect(bounds, cursor: .pointingHand) } }
 
@@ -198,8 +246,8 @@ class ClickableView: FlippedView {
     override func accessibilityPerformPress() -> Bool { onClick(); return true }
 }
 
-/// A row in the sidebar: icon and title, plus an "on" dot for modes or a switch for toggles.
-final class SidebarItem: ClickableView {
+/// A row in the menu: icon and title, plus an "on" dot for modes or a switch for toggles.
+final class MenuRow: ClickableView {
     enum Kind { case action, mode, toggle }
     let kind: Kind
     var title: String { didSet { needsDisplay = true } }
@@ -230,7 +278,7 @@ final class SidebarItem: ClickableView {
             let s = image.size
             image.draw(in: NSRect(x: 10 + (18 - s.width) / 2, y: (bounds.height - s.height) / 2, width: s.width, height: s.height))
         }
-        let attrs: [NSAttributedString.Key: Any] = [.font: Theme.ui(13.5), .foregroundColor: color]
+        let attrs: [NSAttributedString.Key: Any] = [.font: Theme.ui(13.5), .foregroundColor: color, .shadow: Theme.halo]
         let size = (title as NSString).size(withAttributes: attrs)
         (title as NSString).draw(at: NSPoint(x: 38, y: (bounds.height - size.height) / 2), withAttributes: attrs)
 
@@ -258,6 +306,78 @@ final class SidebarItem: ClickableView {
             (isOn ? NSColor.white : Theme.muted).setFill()
             NSBezierPath(ovalIn: knob).fill()
         }
+    }
+}
+
+/// The button at the top of the window that drops the menu down.
+final class MenuButton: ClickableView {
+    var isOpen = false { didSet { needsDisplay = true } }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: 84, height: 24) }
+    override func accessibilityLabel() -> String? { "Menu" }
+    override func accessibilityValue() -> Any? { isOpen ? "open" : "closed" }
+
+    override func draw(_ dirtyRect: NSRect) {
+        (pressed ? Theme.borderStrong : isOpen || hovered ? Theme.selected : Theme.raised).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7).fill()
+        func draw(_ symbol: String, size: CGFloat, centerX: CGFloat) {
+            guard let image = Theme.symbol(symbol, size: size, color: Theme.text, weight: .semibold) else { return }
+            let s = image.size
+            image.draw(in: NSRect(x: centerX - s.width / 2, y: (bounds.height - s.height) / 2, width: s.width, height: s.height))
+        }
+        draw("line.3.horizontal", size: 11, centerX: 15)
+        let attrs: [NSAttributedString.Key: Any] = [.font: Theme.ui(12.5, .medium), .foregroundColor: Theme.text, .shadow: Theme.halo]
+        let size = ("Menu" as NSString).size(withAttributes: attrs)
+        ("Menu" as NSString).draw(at: NSPoint(x: 27, y: (bounds.height - size.height) / 2), withAttributes: attrs)
+        draw(isOpen ? "chevron.up" : "chevron.down", size: 8, centerX: bounds.width - 12)
+    }
+}
+
+/// A small panel that slides open downwards, over what's below it. `content` sets its size.
+final class DropPanel: SurfaceView {
+    private let content: NSView
+    private var height: NSLayoutConstraint!
+    private(set) var isOpen = false
+
+    init(content: NSView, width: CGFloat) {
+        self.content = content
+        super.init(fill: Theme.menu, border: Theme.borderStrong, radius: 12)
+        clipsToBounds = true
+        isHidden = true
+        alphaValue = 0
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        height = heightAnchor.constraint(equalToConstant: 0)
+        NSLayoutConstraint.activate([
+            height,
+            widthAnchor.constraint(equalToConstant: width),
+            content.topAnchor.constraint(equalTo: topAnchor),  // the bottom stays free: it's uncovered as the panel opens
+            content.leadingAnchor.constraint(equalTo: leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func setOpen(_ open: Bool, animated: Bool = true) {
+        guard open != isOpen else { return }
+        isOpen = open
+        if open { isHidden = false }
+        superview?.layoutSubtreeIfNeeded()
+        let target = open ? content.frame.height : 0
+        guard animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            height.constant = target
+            alphaValue = open ? 1 : 0
+            isHidden = !open
+            return
+        }
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = 0.16
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            height.animator().constant = target
+            animator().alphaValue = open ? 1 : 0
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated { if let self, !self.isOpen { self.isHidden = true } }
+        })
     }
 }
 
@@ -299,7 +419,7 @@ final class SegmentedControl: ClickableView {
                 Theme.borderStrong.setStroke(); pill.lineWidth = 1; pill.stroke()
             }
             let attrs: [NSAttributedString.Key: Any] = [.font: Theme.ui(13.5, i == selectedIndex ? .medium : .regular),
-                                                        .foregroundColor: i == selectedIndex ? Theme.text : Theme.muted]
+                                                        .foregroundColor: i == selectedIndex ? Theme.text : Theme.muted, .shadow: Theme.halo]
             let s = (title as NSString).size(withAttributes: attrs)
             (title as NSString).draw(at: NSPoint(x: cell.midX - s.width / 2, y: cell.midY - s.height / 2), withAttributes: attrs)
         }

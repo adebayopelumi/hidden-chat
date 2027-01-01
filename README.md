@@ -28,7 +28,7 @@ macOS leaves every Hidden Chat window out of screen capture, so your screen shar
 
 <img src="docs/listen.png" width="620" alt="The chat window with numbered markers on the transcript, the detected question, the files Claude read, and the answer">
 
-1. **Live transcript.** Your microphone ("Me") and the call's audio ("Them") are transcribed separately, on the Mac.
+1. **Live transcript.** Your microphone ("Me") and the call's audio ("Them") are transcribed separately, on the Mac. The words appear in the typing box as they're spoken, so you can also edit them and press Enter.
 2. **Question spotted.** A question, or a request like "write me a logistic regression model from scratch", is sent to the AI by itself.
 3. **Uses your notes.** With Claude, it can search and read your files for context. It asks before writing a file or running a command.
 4. **Answer streams in.** Formatted answers, with lists and code, appear word by word so you can start reading at once.
@@ -38,7 +38,7 @@ macOS leaves every Hidden Chat window out of screen capture, so your screen shar
 ![Watch screen outlines a question with a Solve button, Select area watches a dragged box, and Settings offers Claude or ChatGPT](docs/screen-tools.png)
 
 - **Watch screen** reads the text on screen with Apple's on-device text recognition, outlines the questions it finds, and adds a **Solve** button beside each one.
-- **Select area:** drag over part of the screen, such as a chat, a quiz or a document, and new questions that appear there are answered as they arrive.
+- **Select area:** drag over part of the screen, such as a chat, a quiz or a document, and new questions that appear there are answered as they arrive. It always reads what's behind Hidden Chat, never Hidden Chat itself.
 - **Your choice of AI:** pick Claude or ChatGPT and paste your own API key. Keys stay on the Mac, and requests go straight to the provider with no server in between.
 
 ## How it works
@@ -110,7 +110,7 @@ The build script installs the app in your Applications folder, and replaces it e
 | ⌘L | Listen / stop listening |
 | ⇧⌘S | Watch screen / stop watching |
 | ⇧⌘A | Select an area / stop |
-| ⌃⌘S | Show / hide the sidebar |
+| ⌃⌘S | Open / close the menu |
 | ⌘, | Settings |
 
 ## Tips

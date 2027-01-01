@@ -20,14 +20,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     var liveRow: NSView!
     var liveDot: NSView!
     var liveStatus: NSTextField!
-    // Sidebar
-    var sidebar: NSView!
-    var sidebarWidth: NSLayoutConstraint!
+    // Menu: drops down from the button at the top left
+    var menuButton: MenuButton!
+    var menuPanel: DropPanel!
+    var menuMonitor: Any?
     var providerSwitch: SegmentedControl!
-    var listenItem: SidebarItem!
-    var watchItem: SidebarItem!
-    var areaItem: SidebarItem!
-    var autoAnswerItem: SidebarItem!
+    var listenItem: MenuRow!
+    var watchItem: MenuRow!
+    var areaItem: MenuRow!
+    var autoAnswerItem: MenuRow!
     var avatar: NSTextField!
     var footerTitle: NSTextField!
     var config = ConfigStore.load()
@@ -36,10 +37,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     var chatGeneration = 0  // bumped by New Chat, so replies still in flight know they're stale
     var keepWarm: Task<Void, Never>?
 
-    // Live transcript
+    // Live transcript: all of it goes to the AI as context; what's new shows in the input box
     struct Line { var speaker: String; var text: String; var time: Date }
-    var transcriptPanel: NSView!
-    var transcriptView: NSTextView!
+    var draft = SpeechDraft()
+    var typing = false     // the words in the input box are the user's own, so speech stays out of it
+    var dimmed = 0         // how much of the end of the box is a sentence still being said
+    var boxFromOthers = false  // the box holds words someone else said (even if the user has edited them since)
     var lines: [Line] = []
     var partials: [String: String] = [:]
     var micTranscriber: LiveTranscriber?
@@ -52,7 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     var questionTimers: [String: Task<Void, Never>] = [:]   // per speaker: waits for a pause before answering
     var answeredMark: [String: (line: Int, length: Int)] = [:]  // how much of a line was already answered
     var lastAutoQuestion: (text: String, time: Date, source: String)?
-    var pendingQuestion: (speaker: String, text: String)?
+    var pendingQuestion: (speaker: String, text: String, draftID: Int)?
 
     // Continuous screen watching
     let watcher = ScreenWatcher()
@@ -139,37 +142,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         window.title = "Hidden Chat"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
-        window.backgroundColor = Theme.main
         window.minSize = NSSize(width: 520, height: 460)
         makeHidden(window)
         let titlebarHeight = max(28, window.frame.height - window.contentLayoutRect.height)
 
-        // Sidebar: the app, the assistant, the modes, and the live transcript.
-        let sidebarView = SurfaceView(fill: Theme.sidebar)
-        sidebarView.rightRule = Theme.divider
-        sidebar = sidebarView
-        let name = Theme.label("Hidden Chat", Theme.ui(15, .semibold), Theme.text)
-        let brand = NSStackView(views: [AppMark(), name])
-        brand.spacing = 9
+        // Menu: the assistant, the modes and Settings, in a panel that drops down from the button at the top left.
+        menuButton = MenuButton()
+        menuButton.onClick = { [weak self] in self?.toggleMenu() }
+        menuButton.toolTip = "Modes and settings (⌃⌘S)"
         providerSwitch = SegmentedControl(["Claude", "ChatGPT"])
         providerSwitch.selectedIndex = usingClaude ? 0 : 1
         providerSwitch.onChange = { [weak self] index in self?.switchProvider(to: index == 0 ? "claude" : "openai") }
         providerSwitch.toolTip = "Which assistant answers. Only Claude can use your files and run commands."
 
-        let newChatItem = SidebarItem("New chat", symbol: "plus")
+        let newChatItem = MenuRow("New chat", symbol: "plus")
         newChatItem.filled = true
-        newChatItem.onClick = { [weak self] in self?.newChat() }
+        newChatItem.onClick = { [weak self] in self?.closeMenu(); self?.newChat() }
         newChatItem.toolTip = "Start over (⌘N)"
-        listenItem = SidebarItem("Listen", symbol: "mic", kind: .mode)
-        listenItem.onClick = { [weak self] in self?.toggleListening() }
-        listenItem.toolTip = "Live captions of your mic and computer audio; questions are answered as they're asked (⌘L)"
-        watchItem = SidebarItem("Watch screen", symbol: "eye", kind: .mode)
-        watchItem.onClick = { [weak self] in self?.toggleWatching() }
+        listenItem = MenuRow("Listen", symbol: "mic", kind: .mode)
+        listenItem.onClick = { [weak self] in self?.closeMenu(); self?.toggleListening() }
+        listenItem.toolTip = "Types what your mic and computer audio hear into the box below; questions are answered as they're asked. Best with headphones (⌘L)"
+        watchItem = MenuRow("Watch screen", symbol: "eye", kind: .mode)
+        watchItem.onClick = { [weak self] in self?.closeMenu(); self?.toggleWatching() }
         watchItem.toolTip = "Follow the screen; questions it spots get a box with ✓ (solve) and ✕ (dismiss) (⇧⌘S)"
-        areaItem = SidebarItem("Select area", symbol: "viewfinder", kind: .mode)
-        areaItem.onClick = { [weak self] in self?.toggleArea() }
+        areaItem = MenuRow("Select area", symbol: "viewfinder", kind: .mode)
+        areaItem.onClick = { [weak self] in self?.closeMenu(); self?.toggleArea() }
         areaItem.toolTip = "Drag around part of the screen; new text there is answered automatically (⇧⌘A)"
-        autoAnswerItem = SidebarItem("Auto-answer", symbol: "bolt", kind: .toggle)
+        autoAnswerItem = MenuRow("Auto-answer", symbol: "bolt", kind: .toggle)
         autoAnswerItem.isOn = true
         autoAnswerItem.onClick = { [weak self] in self?.autoAnswerItem.isOn.toggle() }
         autoAnswerItem.toolTip = "Answer questions as soon as they're heard or appear, without asking"
@@ -178,22 +177,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         items.spacing = 2
         items.setCustomSpacing(10, after: newChatItem)
 
-        let transcriptTitle = Theme.label("Transcript", Theme.ui(12, .medium), Theme.muted)
-        transcriptTitle.toolTip = "Me = your mic · Them = computer audio"
-        transcriptView = NSTextView(frame: .zero)
-        transcriptView.isEditable = false
-        transcriptView.textContainerInset = NSSize(width: 0, height: 2)
-        let transcriptScroll = scrolling(transcriptView)
-        transcriptPanel = transcriptScroll
-
         let footer = ClickableView()
-        footer.onClick = { [weak self] in self?.showSettings(nil) }
+        footer.onClick = { [weak self] in self?.closeMenu(); self?.showSettings(nil) }
         footer.toolTip = "Settings (⌘,)"
         let footerRule = SurfaceView(fill: Theme.divider)
-        avatar = Theme.label("", Theme.ui(11.5, .semibold), Theme.text)
+        avatar = Theme.label("", Theme.ui(10.5, .semibold), Theme.text)
         avatar.alignment = .center
         let avatarBox = SurfaceView(fill: Theme.selected, radius: 6)
-        footerTitle = Theme.label("", Theme.ui(13.5), Theme.text)
+        footerTitle = Theme.label("", Theme.ui(12.5), Theme.text)
         footerTitle.lineBreakMode = .byTruncatingTail
         footerTitle.setContentCompressionResistancePriority(.init(1), for: .horizontal)
         let gear = Theme.icon("gearshape", size: 12.5, color: Theme.muted)
@@ -207,7 +198,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         liveRow = live
         liveRow.isHidden = true
         chatList = ChatList()
-        let fade = FadeView()
 
         input = NSTextView(frame: .zero)
         input.font = Theme.ui(14.5)
@@ -216,10 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         input.allowsUndo = true
         input.textContainerInset = NSSize(width: 0, height: 4)
         input.delegate = self
-        if input.responds(to: NSSelectorFromString("setPlaceholderAttributedString:")) {
-            input.setValue(NSAttributedString(string: "Ask anything…", attributes: [.font: Theme.ui(14.5), .foregroundColor: Theme.faint]),
-                           forKey: "placeholderAttributedString")
-        }
+        setPlaceholder("Ask anything…")
         let inputScroll = scrolling(input)
         inputScroll.hasVerticalScroller = false
         sendButton = IconButton(symbol: "arrow.up")
@@ -229,15 +216,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         modelButton.onClick = { [weak self] in self?.showSettings(nil) }
         modelButton.toolTip = "Change the model in Settings"
         modelLabel = Theme.label("", Theme.ui(12.5), Theme.muted)
-        let modelIcon = Theme.icon("sparkle", size: 11, color: Theme.accentLight, weight: .semibold)
+        let modelIcon = Theme.icon("sparkle", size: 11, color: Theme.accentText, weight: .semibold)
         let composer = FieldBox(radius: 14)
 
+        let menuContent = FlippedView()
+        menuPanel = DropPanel(content: menuContent, width: 224)
         let root = FlippedView()
         for (parent, children) in [
-            (root, [sidebar!, main]),
-            (sidebar!, [brand, providerSwitch!, items, transcriptTitle, transcriptScroll, footer]),
+            (root, [main]),
+            (menuContent, [providerSwitch!, items, footer]),
             (footer, [footerRule, avatarBox, footerTitle, gear]), (avatarBox, [avatar!]),
-            (main, [chatList!, fade, composer, live]),
+            (main, [chatList!, composer, live, menuPanel!]),
             (composer, [inputScroll, modelButton!, sendButton!]), (modelButton!, [modelIcon, modelLabel!]),
         ] as [(NSView, [NSView])] {
             for child in children {
@@ -245,69 +234,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
                 parent.addSubview(child)
             }
         }
-        sidebarWidth = sidebar.widthAnchor.constraint(equalToConstant: 232)
         inputHeight = inputScroll.heightAnchor.constraint(equalToConstant: 26)
         let composerWidth = composer.widthAnchor.constraint(equalTo: main.widthAnchor, constant: -48)
-        composerWidth.priority = .defaultHigh
+        composerWidth.priority = .init(490)  // below the window's own size, so it never resizes the window
         NSLayoutConstraint.activate([
-            sidebar.topAnchor.constraint(equalTo: root.topAnchor),
-            sidebar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            sidebarWidth,
             main.topAnchor.constraint(equalTo: root.topAnchor),
             main.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            main.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            main.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             main.trailingAnchor.constraint(equalTo: root.trailingAnchor),
 
-            brand.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: titlebarHeight + 8),
-            brand.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 18),
-            providerSwitch.topAnchor.constraint(equalTo: brand.bottomAnchor, constant: 16),
-            providerSwitch.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 14),
-            providerSwitch.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -14),
-            items.topAnchor.constraint(equalTo: providerSwitch.bottomAnchor, constant: 14),
-            items.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 12),
-            items.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -12),
-            transcriptTitle.topAnchor.constraint(equalTo: items.bottomAnchor, constant: 22),
-            transcriptTitle.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 18),
-            transcriptScroll.topAnchor.constraint(equalTo: transcriptTitle.bottomAnchor, constant: 8),
-            transcriptScroll.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 18),
-            transcriptScroll.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -14),
-            transcriptScroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -8),
-            footer.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
-            footer.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -1),
-            footer.bottomAnchor.constraint(equalTo: sidebar.bottomAnchor),
-            footer.heightAnchor.constraint(equalToConstant: 60),
+            menuPanel.topAnchor.constraint(equalTo: main.topAnchor, constant: titlebarHeight + 4),
+            menuPanel.leadingAnchor.constraint(equalTo: main.leadingAnchor, constant: 10),
+            providerSwitch.topAnchor.constraint(equalTo: menuContent.topAnchor, constant: 10),
+            providerSwitch.leadingAnchor.constraint(equalTo: menuContent.leadingAnchor, constant: 10),
+            providerSwitch.trailingAnchor.constraint(equalTo: menuContent.trailingAnchor, constant: -10),
+            items.topAnchor.constraint(equalTo: providerSwitch.bottomAnchor, constant: 10),
+            items.leadingAnchor.constraint(equalTo: menuContent.leadingAnchor, constant: 8),
+            items.trailingAnchor.constraint(equalTo: menuContent.trailingAnchor, constant: -8),
+            footer.topAnchor.constraint(equalTo: items.bottomAnchor, constant: 8),
+            footer.leadingAnchor.constraint(equalTo: menuContent.leadingAnchor),
+            footer.trailingAnchor.constraint(equalTo: menuContent.trailingAnchor),
+            footer.bottomAnchor.constraint(equalTo: menuContent.bottomAnchor),
+            footer.heightAnchor.constraint(equalToConstant: 48),
             footerRule.topAnchor.constraint(equalTo: footer.topAnchor),
             footerRule.leadingAnchor.constraint(equalTo: footer.leadingAnchor),
             footerRule.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
             footerRule.heightAnchor.constraint(equalToConstant: 1),
-            avatarBox.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 18),
+            avatarBox.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 16),
             avatarBox.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            avatarBox.widthAnchor.constraint(equalToConstant: 30),
-            avatarBox.heightAnchor.constraint(equalToConstant: 30),
+            avatarBox.widthAnchor.constraint(equalToConstant: 26),
+            avatarBox.heightAnchor.constraint(equalToConstant: 26),
             avatar.centerXAnchor.constraint(equalTo: avatarBox.centerXAnchor),
             avatar.centerYAnchor.constraint(equalTo: avatarBox.centerYAnchor),
-            footerTitle.leadingAnchor.constraint(equalTo: avatarBox.trailingAnchor, constant: 11),
+            footerTitle.leadingAnchor.constraint(equalTo: avatarBox.trailingAnchor, constant: 8),
             footerTitle.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            footerTitle.trailingAnchor.constraint(lessThanOrEqualTo: gear.leadingAnchor, constant: -8),
-            gear.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -16),
+            footerTitle.trailingAnchor.constraint(lessThanOrEqualTo: gear.leadingAnchor, constant: -5),
+            gear.trailingAnchor.constraint(equalTo: footer.trailingAnchor, constant: -12),
             gear.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
 
             live.trailingAnchor.constraint(equalTo: main.trailingAnchor, constant: -18),
             live.centerYAnchor.constraint(equalTo: main.topAnchor, constant: titlebarHeight / 2),
             liveDot.widthAnchor.constraint(equalToConstant: 7),
             liveDot.heightAnchor.constraint(equalToConstant: 7),
-            chatList.topAnchor.constraint(equalTo: main.topAnchor, constant: titlebarHeight),
+            chatList.topAnchor.constraint(equalTo: main.topAnchor, constant: titlebarHeight + 2),
             chatList.leadingAnchor.constraint(equalTo: main.leadingAnchor),
             chatList.trailingAnchor.constraint(equalTo: main.trailingAnchor),
             chatList.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -4),
-            fade.leadingAnchor.constraint(equalTo: main.leadingAnchor),
-            fade.trailingAnchor.constraint(equalTo: main.trailingAnchor, constant: -12),
-            fade.bottomAnchor.constraint(equalTo: composer.topAnchor, constant: -4),
-            fade.heightAnchor.constraint(equalToConstant: 28),
 
             composer.centerXAnchor.constraint(equalTo: main.centerXAnchor),
-            composer.widthAnchor.constraint(lessThanOrEqualToConstant: 760),
+            composer.widthAnchor.constraint(lessThanOrEqualToConstant: 836),
             composerWidth,
             composer.bottomAnchor.constraint(equalTo: main.bottomAnchor, constant: -20),
             inputScroll.topAnchor.constraint(equalTo: composer.topAnchor, constant: 12),
@@ -328,34 +303,110 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         ])
 
         window.contentView = root
+        GlassView.install(in: window, behind: root)
+        // The title bar keeps clicks for dragging the window, so a button there has to be one of its accessories.
+        let holder = NSView(frame: NSRect(x: 0, y: 0, width: menuButton.intrinsicContentSize.width + 8, height: titlebarHeight))
+        menuButton.translatesAutoresizingMaskIntoConstraints = false
+        holder.addSubview(menuButton)
+        NSLayoutConstraint.activate([
+            menuButton.trailingAnchor.constraint(equalTo: holder.trailingAnchor),
+            menuButton.centerYAnchor.constraint(equalTo: holder.centerYAnchor),
+        ])
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .leading  // right after the window's own buttons
+        accessory.view = holder
+        window.addTitlebarAccessoryViewController(accessory)
         window.center()
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(input)
-        renderTranscript()
-    }
-
-    /// Hides or shows the sidebar (⌃⌘S); the conversation keeps working without it.
-    @objc func toggleSidebar() {
-        let show = sidebar.isHidden
-        sidebar.isHidden = !show
-        sidebarWidth.constant = show ? 232 : 0
-        if !show && window.frame.width > 700 {
-            var frame = window.frame
-            frame.size.width -= 232
-            window.setFrame(frame, display: true, animate: true)
-        } else if show {
-            var frame = window.frame
-            frame.size.width += 232
-            window.setFrame(frame, display: true, animate: true)
+        NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.closeMenu() }
         }
     }
 
-    /// The input box grows with what's typed, up to about six lines.
+    /// Opens or closes the menu (⌃⌘S). It also closes on Esc, on a click anywhere else, and after picking something.
+    @objc func toggleMenu() { setMenu(open: !menuPanel.isOpen) }
+    func closeMenu() { setMenu(open: false) }
+
+    func setMenu(open: Bool) {
+        menuPanel.setOpen(open)
+        menuButton.isOpen = open
+        if open, menuMonitor == nil {
+            menuMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+                MainActor.assumeIsolated { self?.closesMenu(event) ?? false } ? nil : event
+            }
+        } else if !open, let monitor = menuMonitor {
+            NSEvent.removeMonitor(monitor)
+            menuMonitor = nil
+        }
+    }
+
+    /// Closes the open menu if `event` calls for it. True when that's all the event should do (Esc).
+    private func closesMenu(_ event: NSEvent) -> Bool {
+        if event.type == .keyDown {
+            guard event.keyCode == 53 else { return false }
+            closeMenu()
+            return true
+        }
+        let inside = event.window === window && [menuPanel, menuButton].contains { (view: NSView) in
+            view.bounds.contains(view.convert(event.locationInWindow, from: nil))
+        }
+        if !inside { closeMenu() }
+        return false
+    }
+
+    // MARK: Input box
+
+    /// The user typed or edited: from here the box is theirs, and speech stays out of it until it's sent or emptied.
     func textDidChange(_ notification: Notification) {
-        guard notification.object as AnyObject === input, let layout = input.layoutManager, let container = input.textContainer else { return }
+        guard notification.object as AnyObject === input else { return }
+        typing = !input.string.isEmpty
+        if !typing { boxFromOthers = false }
+        if !draft.isEmpty {
+            draft.clear()
+            input.textColor = Theme.text  // spoken words they're editing
+        }
+        fitInput()
+    }
+
+    /// The box grows with its text, up to about six lines, or three while it follows what's being said.
+    func fitInput() {
+        guard let layout = input.layoutManager, let container = input.textContainer else { return }
         layout.ensureLayout(for: container)
         let height = layout.usedRect(for: container).height + input.textContainerInset.height * 2
-        inputHeight.constant = min(140, max(26, ceil(height)))
+        inputHeight.constant = min(typing ? 140 : 62, max(26, ceil(height)))
+    }
+
+    func setInput(_ text: NSAttributedString) {
+        input.textStorage?.setAttributedString(text)
+        input.typingAttributes = [.font: Theme.ui(14.5), .foregroundColor: Theme.text]
+        input.undoManager?.removeAllActions()  // undo would otherwise act on text that's gone
+        fitInput()
+        window.contentView?.layoutSubtreeIfNeeded()
+        input.setSelectedRange(NSRange(location: text.length, length: 0))
+        input.scrollRangeToVisible(input.selectedRange())
+    }
+
+    func setPlaceholder(_ text: String) {
+        guard input.responds(to: NSSelectorFromString("setPlaceholderAttributedString:")) else { return }
+        input.setValue(NSAttributedString(string: text, attributes: [.font: Theme.ui(14.5), .foregroundColor: Theme.faint, .shadow: Theme.halo]),
+                       forKey: "placeholderAttributedString")
+        input.needsDisplay = true
+    }
+
+    /// Shows what's being said in the input box, ready to send. The sentence still being said is a little dimmer.
+    func showDraft() {
+        let unfinished = draft.unfinished.utf16.count
+        guard !typing, !input.hasMarkedText(), input.string != draft.text || unfinished != dimmed else { return }
+        // Clicking into the words to fix something holds them still.
+        let selection = input.selectedRange()
+        let editing = selection.length > 0 || selection.location < input.string.utf16.count
+        if editing, window.isKeyWindow, window.firstResponder === input { return }
+        boxFromOthers = draft.includesOthers
+        let text = NSMutableAttributedString(string: draft.text, attributes: [.font: Theme.ui(14.5), .foregroundColor: Theme.text])
+        dimmed = unfinished
+        text.addAttribute(.foregroundColor, value: Theme.faint, range: NSRange(location: text.length - unfinished, length: unfinished))
+        setInput(text)
     }
 
     /// Labels that name the assistant and model.
@@ -366,7 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         modelLabel.stringValue = activeModel
     }
 
-    /// The sidebar's Claude / ChatGPT switch.
+    /// The menu's Claude / ChatGPT switch.
     func switchProvider(to provider: String) {
         config.provider = provider
         try? ConfigStore.save(config)
@@ -384,7 +435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     func makeWelcome() -> NSView {
         let mark = AppMark()
         let title = NSTextField(labelWithAttributedString: NSAttributedString(string: "What can I help with?",
-            attributes: [.font: Theme.display(30), .foregroundColor: Theme.text, .kern: -0.5]))
+            attributes: [.font: Theme.display(30), .foregroundColor: Theme.text, .kern: -0.5, .shadow: Theme.halo]))
         let subtitle = wrapping(apiKey.isEmpty
             ? "Add your \(usingClaude ? "Anthropic" : "OpenAI") API key in Settings (⌘,) to start."
             : "\(providerName) · \(activeModel)", Theme.ui(13.5), Theme.muted)
@@ -403,7 +454,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
                 line.append(NSAttributedString(string: text, attributes: [.font: Theme.ui(13), .foregroundColor: Theme.muted]))
                 let label = NSTextField(wrappingLabelWithString: "")
                 label.attributedStringValue = line
-                let row = NSStackView(views: [Theme.icon(symbol, size: 12, color: Theme.accentLight), label])
+                let row = NSStackView(views: [Theme.icon(symbol, size: 12, color: Theme.accentText), label])
                 row.alignment = .firstBaseline
                 row.spacing = 10
                 return row
@@ -458,12 +509,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
                 : isListening ? "Answer the latest question in the conversation, or help me with what was just said."
                 : "Explain what's on my screen."
         }
-        input.string = ""
-        if let command = ScreenCommand.parse(text) {  // "read the left side of the screen", "stop watching", ...
+        let spoken = !typing && !input.string.isEmpty
+        let fromOthers = boxFromOthers
+        typing = false
+        boxFromOthers = false
+        draft.clear()
+        setInput(NSAttributedString())
+        if spoken { markSpeechAnswered(text) }
+        // Other people on a call never get file or command access, even when the user sends their words on.
+        if fromOthers && spoken {
+            ask(prompt: "This was just said in the conversation around me. Answer it, or help me with it: \"\(text)\"",
+                display: text, heading: "From the conversation", symbol: "person.2.fill", auto: false, tools: false)
+            return
+        }
+        if !fromOthers, let command = ScreenCommand.parse(text) {  // "read the left side of the screen", "stop watching", ...
             run(command, typed: text)
             return
         }
-        ask(prompt: text, display: text, heading: "You", auto: false, tools: true)
+        ask(prompt: text, display: text, heading: "You", auto: false, tools: !fromOthers)
+    }
+
+    /// The user sent the words in the box themselves, so auto-answer shouldn't pick up the same ones.
+    func markSpeechAnswered(_ text: String) {
+        questionTimers.values.forEach { $0.cancel() }
+        questionTimers = [:]
+        for speaker in ["Me", "Them"] {
+            if let index = lines.lastIndex(where: { $0.speaker == speaker }) { answeredMark[speaker] = (index, lines[index].text.count) }
+        }
+        lastAutoQuestion = (text, Date(), "speech")
     }
 
     /// Sends one question and streams the answer into the chat.
@@ -618,17 +691,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
             var text = self.lines[index].text
             if let mark = self.answeredMark[speaker], mark.line == index { text = String(text.dropFirst(mark.length)) }
             self.answeredMark[speaker] = (index, self.lines[index].text.count)
-            self.answerHeard(speaker: speaker, text: text)
+            self.answerHeard(speaker: speaker, text: text, draftID: self.draft.lastID)
         }
     }
 
-    func answerHeard(speaker: String, text: String) {
+    /// `draftID` marks the last sentence in the input box that belongs to this question.
+    func answerHeard(speaker: String, text: String, draftID: Int) {
         let heard = String(text.trimmingCharacters(in: .whitespacesAndNewlines).suffix(600))
         guard heard.split(separator: " ").count >= 3, !apiKey.isEmpty else { return }
         // The mic often hears the call too, so the same question can arrive twice.
-        if isRecentDuplicate(heard, source: "speech") { return }
-        if streamTask != nil { pendingQuestion = (speaker, heard); return }  // answered when the current reply ends
-        askHeard(speaker: speaker, heard: heard)
+        if isRecentDuplicate(heard, source: "speech") {
+            draft.take(through: draftID)
+            showDraft()
+            return
+        }
+        if streamTask != nil { pendingQuestion = (speaker, heard, draftID); return }  // answered when the current reply ends
+        askHeard(speaker: speaker, heard: heard, draftID: draftID)
     }
 
     func askPendingQuestion() {
@@ -645,10 +723,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         }
         guard let question = pendingQuestion else { return }
         pendingQuestion = nil
-        askHeard(speaker: question.speaker, heard: question.text)
+        askHeard(speaker: question.speaker, heard: question.text, draftID: question.draftID)
     }
 
-    func askHeard(speaker: String, heard: String) {
+    func askHeard(speaker: String, heard: String, draftID: Int) {
+        draft.take(through: draftID)  // it moves from the input box into the conversation
+        showDraft()
         let mine = speaker == "Me"
         // Only the user's own voice may use this Mac; other people on a call never get file or command access.
         ask(prompt: (mine ? "I just asked out loud: " : "Someone in the conversation just asked: ") + "\"\(heard)\"",
@@ -940,6 +1020,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         listenItem?.isOn = isListening
         watchItem?.isOn = isWatching
         areaItem?.isOn = isWatchingArea
+        setPlaceholder(isListening ? "Listening… what's said shows up here" : "Ask anything…")
     }
 
     @objc func newChat() {
@@ -966,10 +1047,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     func startListening() async {
         listenItem.isEnabled = false
         setStatus("Starting…", color: Theme.muted)
-        lines = []
-        partials = [:]
-        answeredMark = [:]
-        renderTranscript()
+        setPlaceholder("Starting to listen…")
+        draft.restart()
+        clearTranscript()
 
         // Computer audio ("Them") needs the Screen & System Audio Recording permission.
         do {
@@ -978,7 +1058,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
             try await systemAudio.start { buffer in t.feed(buffer) }
             systemTranscriber = t
         } catch {
-            note("⚠️ Can't hear computer audio (\(error.localizedDescription)). " + Self.screenPermissionHelp)
+            chatNote("Can't hear computer audio (\(error.localizedDescription)). " + Self.screenPermissionHelp, error: true)
         }
 
         // Microphone ("Me").
@@ -989,19 +1069,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
                 try mic.start { buffer in t.feed(buffer) }
                 micTranscriber = t
             } catch {
-                note("⚠️ Can't use the microphone (\(error.localizedDescription)).")
+                chatNote("Can't use the microphone (\(error.localizedDescription)).", error: true)
             }
         } else {
-            note("⚠️ Microphone access is off. Turn on Hidden Chat in System Settings › Privacy & Security › Microphone.")
+            chatNote("Microphone access is off. Turn on Hidden Chat in System Settings › Privacy & Security › Microphone.", error: true)
         }
 
         isListening = micTranscriber != nil || systemTranscriber != nil
         listenItem.isEnabled = true
         updateStatus()
         updateKeepWarm()
-        if micTranscriber != nil && systemTranscriber != nil {
-            note("Tip: wear headphones so the mic doesn't pick up the call a second time.")
-        }
     }
 
     func stopListening() {
@@ -1025,9 +1102,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
     }
 
     func updateTranscript(_ speaker: String, _ text: String, _ isFinal: Bool) {
-        guard isFinal else { partials[speaker] = text; renderTranscript(); return }
+        guard isFinal else {
+            partials[speaker] = text
+            draft.hear(speaker, partial: LiveTranscriber.cleaned(text))
+            showDraft()
+            return
+        }
         partials[speaker] = nil
+        if text.hasPrefix("⚠️") {  // the transcriber reporting a problem, not speech
+            chatNote(text.dropFirst(2).trimmingCharacters(in: .whitespaces), error: true)
+            return
+        }
         let piece = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft.hear(speaker, final: piece)
         if !piece.isEmpty {
             // Join with the previous line if the same person is still talking.
             if let last = lines.last, last.speaker == speaker, Date().timeIntervalSince(last.time) < 8 {
@@ -1037,49 +1124,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
                 lines.append(Line(speaker: speaker, text: piece, time: Date()))
             }
         }
-        renderTranscript()
+        showDraft()
         guard !piece.isEmpty else { return }
         if speaker == "Me", let command = ScreenCommand.parse(piece) {
             // A spoken instruction ("watch the left side of the screen"), not a question to answer.
             if let index = lines.lastIndex(where: { $0.speaker == "Me" }) { answeredMark["Me"] = (index, lines[index].text.count) }
             questionTimers["Me"]?.cancel()
             questionTimers["Me"] = nil
+            draft.take(through: draft.lastID)
+            showDraft()
             run(command)
         } else {
             checkForQuestion(speaker: speaker, piece: piece)
         }
-    }
-
-    /// A status line in the transcript panel (not sent to ChatGPT).
-    func note(_ text: String) {
-        lines.append(Line(speaker: "", text: text, time: .distantPast))
-        renderTranscript()
-    }
-
-    func renderTranscript() {
-        let out = NSMutableAttributedString()
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 2.5
-        paragraph.paragraphSpacing = 8
-        func add(_ s: String, _ font: NSFont, _ color: NSColor) {
-            out.append(NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]))
-        }
-        let label = Theme.ui(11, .semibold)
-        let body = Theme.ui(12.5)
-        if lines.isEmpty && partials.values.allSatisfy(\.isEmpty) {
-            add(isListening ? "Listening… what's said will appear here." : "Turn on Listen to see the conversation here.", body, Theme.faint)
-        }
-        for line in lines.suffix(60) {
-            if line.speaker.isEmpty { add(line.text + "\n", Theme.ui(11.5), Theme.muted); continue }
-            add(line.speaker + "  ", label, line.speaker == "Me" ? Theme.accentLight : Theme.muted)
-            add(line.text + "\n", body, Theme.body)
-        }
-        for (speaker, text) in partials.sorted(by: { $0.key < $1.key }) where !text.isEmpty {
-            add(speaker + "  ", label, Theme.faint)
-            add(text + "\n", body, Theme.muted)
-        }
-        transcriptView.textStorage?.setAttributedString(out)
-        transcriptView.scrollToEndOfDocument(nil)
     }
 
     /// The most recent part of the transcript, as plain text for ChatGPT.
@@ -1090,11 +1147,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         return text.count > maxCharacters ? "…" + String(text.suffix(maxCharacters)) : text
     }
 
+    /// Forgets what's been heard so far. Words the user typed or edited stay in the box.
     @objc func clearTranscript() {
         lines = []
         partials = [:]
         answeredMark = [:]
-        renderTranscript()
+        draft.clear()
+        showDraft()
     }
 
     // MARK: Approvals
@@ -1174,13 +1233,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         w.title = "Settings"
         w.titleVisibility = .hidden
         w.titlebarAppearsTransparent = true
-        w.backgroundColor = Theme.main
         w.isReleasedWhenClosed = false
         makeHidden(w)  // keys are typed here, so keep this window out of captures too
         let titlebarHeight = max(28, w.frame.height - w.contentLayoutRect.height)
 
         let heading = NSTextField(labelWithAttributedString: NSAttributedString(string: "Settings",
-            attributes: [.font: Theme.display(28), .foregroundColor: Theme.text, .kern: -0.4]))
+            attributes: [.font: Theme.display(28), .foregroundColor: Theme.text, .kern: -0.4, .shadow: Theme.halo]))
         let intro = wrapping("Choose your assistant and paste its API key. Keys are saved only on this Mac.", Theme.ui(13), Theme.muted)
 
         settingsSwitch = SegmentedControl(["Claude · can use this Mac", "ChatGPT"])
@@ -1217,6 +1275,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         modelField.numberOfVisibleItems = 12
         modelField.controlSize = .large
         modelField.font = Theme.ui(13)
+        modelField.isBordered = false  // sits in a glass box like the key fields
+        modelField.isButtonBordered = false
+        modelField.drawsBackground = false
+        modelField.focusRingType = .none
+        modelField.textColor = Theme.text
         speechField = NSPopUpButton(frame: .zero, pullsDown: false)
         speechField.controlSize = .large
         speechField.font = Theme.ui(13)
@@ -1242,7 +1305,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         settingsStatus.setContentCompressionResistancePriority(.init(1), for: .horizontal)
 
         let groups = [group("Assistant", settingsSwitch), group("Anthropic API key", boxed(claudeKeyField)),
-                      group("OpenAI API key", boxed(keyField)), group("Model", modelField),
+                      group("OpenAI API key", boxed(keyField)), group("Model", boxed(modelField)),
                       group("Speech recognition language", speechField)]
         let form = NSStackView(views: [heading, intro] + groups + [footer])
         form.orientation = .vertical
@@ -1252,7 +1315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         form.setCustomSpacing(24, after: intro)
         form.setCustomSpacing(22, after: groups[groups.count - 1])
 
-        let content = SurfaceView(fill: Theme.main)
+        let content = FlippedView()
         form.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(form)
         NSLayoutConstraint.activate([
@@ -1263,6 +1326,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
             form.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -24),
         ] + ([intro, footer] + groups).map { $0.widthAnchor.constraint(equalTo: form.widthAnchor) })
         w.contentView = content
+        GlassView.install(in: w, behind: content, shade: Theme.main)
         w.setContentSize(NSSize(width: 480, height: content.fittingSize.height))
         settingsWindow = w
     }
@@ -1306,7 +1370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         let speechIndex = speechField.indexOfSelectedItem
         let speechLocale = speechLocaleIDs.indices.contains(speechIndex) ? speechLocaleIDs[speechIndex] : config.speechLocale
         if speechLocale != config.speechLocale && isListening {
-            note("The new speech language is used the next time you turn on Listen.")
+            chatNote("The new speech language is used the next time you turn on Listen.")
         }
         config.speechLocale = speechLocale
         settingsModels[settingsProvider] = modelField.stringValue
@@ -1376,8 +1440,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
 
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: "View")
-        let sidebarItem = viewMenu.addItem(withTitle: "Show / Hide Sidebar", action: #selector(toggleSidebar), keyEquivalent: "s")
-        sidebarItem.keyEquivalentModifierMask = [.command, .control]
+        let menuItem = viewMenu.addItem(withTitle: "Open / Close Menu", action: #selector(toggleMenu), keyEquivalent: "s")
+        menuItem.keyEquivalentModifierMask = [.command, .control]
         viewItem.submenu = viewMenu
         mainMenu.addItem(viewItem)
 
@@ -1393,7 +1457,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
         isListening = true
         lines = [Line(speaker: "Them", text: "Okay, quick one before we start: what's the difference between a process and a thread?", time: Date()),
                  Line(speaker: "Me", text: "Good question, let me pull it up.", time: Date())]
-        renderTranscript()
+        draft.hear("Them", final: "And how would you share data between two threads safely?")
+        showDraft()
         chatList.add(QuestionView("Okay, quick one before we start: what's the difference between a process and a thread?",
                                   caption: "They asked", symbol: "person.2.fill"))
         let first = AnswerView()
@@ -1429,10 +1494,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSTextViewDelegate, NS
             func save(_ view: NSView, _ file: String) {
                 guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
                 view.cacheDisplay(in: view.bounds, to: rep)
+                // The blur isn't drawn here, so put the glass on a dark backdrop instead of leaving it clear.
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+                Theme.solid.setFill()
+                view.bounds.fill(using: .destinationOver)
+                NSGraphicsContext.restoreGraphicsState()
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: file))
             }
             self.chatList.scrollToBottom()
             if let view = self.window.contentView { save(view, path) }
+            self.menuPanel.setOpen(true, animated: false)
+            self.menuButton.isOpen = true
+            self.window.contentView?.layoutSubtreeIfNeeded()
+            if let view = self.window.contentView { save(view, base + "-menu.png") }
+            self.menuPanel.setOpen(false, animated: false)
+            self.menuButton.isOpen = false
             self.chatList.reset(welcome: self.makeWelcome())
             self.window.contentView?.layoutSubtreeIfNeeded()
             if let view = self.window.contentView { save(view, base + "-welcome.png") }

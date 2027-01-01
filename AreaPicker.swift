@@ -1,14 +1,19 @@
 import AppKit
 
-/// Dims every screen and lets the user drag out a rectangle. Esc cancels.
+/// Dims every screen and lets the user drag out a rectangle. Esc cancels. Hidden Chat's own windows disappear meanwhile,
+/// so what gets picked is always what's behind them.
 /// Reports the rectangle in global screen coordinates, plus the screen it's on.
 @MainActor
 final class AreaPicker {
     private var windows: [NSWindow] = []
+    private var movedAside: [(window: NSWindow, alpha: CGFloat)] = []
     private var completion: ((NSRect, NSScreen)?) -> Void = { _ in }
 
     func pick(completion: @escaping ((NSRect, NSScreen)?) -> Void) {
+        guard windows.isEmpty else { return }  // already picking
         self.completion = completion
+        movedAside = NSApp.windows.filter { $0.isVisible && $0.alphaValue > 0 }.map { ($0, $0.alphaValue) }
+        movedAside.forEach { $0.window.alphaValue = 0 }
         let mouse = NSEvent.mouseLocation
         for screen in NSScreen.screens {
             let window = KeyableWindow(contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -37,6 +42,8 @@ final class AreaPicker {
     private func finish(_ result: (NSRect, NSScreen)?) {
         windows.forEach { $0.orderOut(nil) }
         windows = []
+        movedAside.forEach { $0.window.alphaValue = $0.alpha }
+        movedAside = []
         completion(result)
     }
 }
@@ -95,11 +102,11 @@ private final class PickerView: NSView {
             border.lineWidth = 2
             border.stroke()
         }
-        let hint = "Drag around the area to answer from  ·  Esc to cancel" as NSString
+        let hint = "Drag around what you want answered  ·  Hidden Chat comes back when you let go  ·  Esc to cancel" as NSString
         let attrs: [NSAttributedString.Key: Any] = [.font: Theme.ui(14, .medium), .foregroundColor: NSColor.white]
         let size = hint.size(withAttributes: attrs)
         let box = NSRect(x: bounds.midX - size.width / 2 - 14, y: bounds.maxY - 90, width: size.width + 28, height: size.height + 14)
-        Theme.raised.withAlphaComponent(0.92).setFill()
+        Theme.solidRaised.withAlphaComponent(0.92).setFill()
         NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
         hint.draw(at: NSPoint(x: box.minX + 14, y: box.minY + 7), withAttributes: attrs)
     }

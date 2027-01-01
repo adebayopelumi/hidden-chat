@@ -119,9 +119,15 @@ enum Markdown {
     }
 }
 
-/// Draws the dark rounded box behind code blocks.
+/// Draws the dark rounded box behind code blocks, and the soft glow behind the words.
 final class CodeBlockLayoutManager: NSLayoutManager {
     static let endPadding: CGFloat = 10
+    override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+        NSGraphicsContext.saveGraphicsState()
+        Theme.halo.set()
+        super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+        NSGraphicsContext.restoreGraphicsState()
+    }
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
         guard let storage = textStorage, storage.length > 0 else { return }
@@ -212,7 +218,7 @@ final class QuestionView: FlippedView {
         var captionRow: NSStackView?
         if let caption {
             var parts: [NSView] = []
-            if let symbol { parts.append(Theme.icon(symbol, size: 10.5, color: Theme.accentLight, weight: .semibold)) }
+            if let symbol { parts.append(Theme.icon(symbol, size: 10.5, color: Theme.accentText, weight: .semibold)) }
             parts.append(Theme.label(caption, Theme.ui(12, .medium), Theme.muted))
             let row = NSStackView(views: parts)
             row.spacing = 6
@@ -224,7 +230,7 @@ final class QuestionView: FlippedView {
         bubble.addSubview(body)
 
         let wantsNatural = body.widthAnchor.constraint(equalToConstant: natural)
-        wantsNatural.priority = .defaultHigh
+        wantsNatural.priority = .init(490)  // below the window's own size (500), so long text wraps instead of widening it
         var constraints = [
             body.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 12),
             body.bottomAnchor.constraint(equalTo: bubble.bottomAnchor, constant: -12),
@@ -346,7 +352,7 @@ func wrapping(_ text: String, _ font: NSFont, _ color: NSColor) -> NSTextField {
     l.textColor = color
     l.isSelectable = true
     l.preferredMaxLayoutWidth = 0
-    return l
+    return Theme.withHalo(l)
 }
 
 /// The scrolling column. Keeps to the bottom while new text arrives, unless you've scrolled up to read.
@@ -356,9 +362,16 @@ final class ChatList: NSView {
     private let stack = NSStackView()
     private var pinned = true
     private var hasMessages = false
+    private let fade = CAGradientLayer()  // the last lines dissolve above the input box
+    private static let fadeHeight: CGFloat = 28
 
     init() {
         super.init(frame: .zero)
+        wantsLayer = true
+        fade.colors = [NSColor.clear.cgColor, NSColor.black.cgColor]
+        fade.startPoint = CGPoint(x: 0.5, y: 0)
+        fade.endPoint = CGPoint(x: 0.5, y: 1)
+        layer?.mask = fade
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -374,7 +387,7 @@ final class ChatList: NSView {
         scroll.documentView = document
         document.addSubview(stack)
         let column = stack.widthAnchor.constraint(equalTo: document.widthAnchor, constant: -64)
-        column.priority = .defaultHigh
+        column.priority = .init(490)
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: topAnchor),
             scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
@@ -386,7 +399,7 @@ final class ChatList: NSView {
             stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 20),
             stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -20),
             stack.centerXAnchor.constraint(equalTo: document.centerXAnchor),
-            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+            stack.widthAnchor.constraint(lessThanOrEqualToConstant: 820),
             column,
         ])
         scroll.contentView.postsBoundsChangedNotifications = true
@@ -399,6 +412,15 @@ final class ChatList: NSView {
         }
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)  // follow a resize at once, without animating
+        fade.frame = bounds
+        fade.locations = [0, NSNumber(value: Double(min(1, Self.fadeHeight / max(1, bounds.height))))]
+        CATransaction.commit()
+    }
 
     private var nearBottom: Bool {
         let clip = scroll.contentView
@@ -439,7 +461,7 @@ final class ChatList: NSView {
     /// A one-line note from the app ("Watching the left half…"), or a problem.
     func addNote(_ text: String, error: Bool = false) {
         let row = NSStackView(views: [Theme.icon(error ? "exclamationmark.triangle.fill" : "info.circle", size: 11,
-                                                 color: error ? Theme.error : Theme.accentLight),
+                                                 color: error ? Theme.error : Theme.accentText),
                                       wrapping(text, Theme.ui(12.5), error ? Theme.error : Theme.muted)])
         row.alignment = .top
         row.spacing = 8

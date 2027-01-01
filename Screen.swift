@@ -21,19 +21,25 @@ func jpegBase64(_ image: CGImage, maxSide: CGFloat = 2048) -> String? {
     return NSBitmapImageRep(cgImage: cg).representation(using: .jpeg, properties: [.compressionFactor: 0.75])?.base64EncodedString()
 }
 
-/// The main display, leaving out Hidden Chat's own windows.
-private func captureFilter(from content: SCShareableContent) throws -> (SCContentFilter, CGDirectDisplayID) {
-    guard let display = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) ?? content.displays.first else {
-        throw AppError(message: "No display found to capture.")
+/// A whole display (the main one unless `wanted` names another) without any of Hidden Chat's own windows, so what's
+/// read is always what's behind them. Rather than risk reading itself, it fails if it can't tell which are its own.
+private func captureFilter(for wanted: CGDirectDisplayID? = nil) async throws -> (SCContentFilter, CGDirectDisplayID) {
+    let pid = ProcessInfo.processInfo.processIdentifier
+    for onScreenOnly in [true, false] {  // with its window minimized, the app is only in the longer list
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: onScreenOnly)
+        let me = content.applications.filter { $0.processID == pid }
+        guard !me.isEmpty else { continue }
+        let display = content.displays.first { $0.displayID == wanted ?? CGMainDisplayID() } ?? (wanted == nil ? content.displays.first : nil)
+        guard let display else { throw AppError(message: "Couldn't find that screen to record.") }
+        return (SCContentFilter(display: display, excludingApplications: me, exceptingWindows: []), display.displayID)
     }
-    let me = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-    return (SCContentFilter(display: display, excludingApplications: me, exceptingWindows: []), display.displayID)
+    throw AppError(message: "Couldn't leave Hidden Chat's own window out, so nothing was read.")
 }
 
 enum ScreenGrabber {
     /// A single screenshot of the main display (used until the watcher has its first frame).
     static func capture() async throws -> CGImage {
-        let (filter, _) = try captureFilter(from: try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true))
+        let (filter, _) = try await captureFilter()
         let config = SCStreamConfiguration()
         let scale = CGFloat(filter.pointPixelScale)
         config.width = Int(filter.contentRect.width * scale)
@@ -89,7 +95,7 @@ final class ScreenWatcher: NSObject, SCStreamOutput, SCStreamDelegate, @unchecke
 
     /// `interval` is the shortest gap between frames; frames only arrive when the screen changes.
     func start(interval: Double = 1) async throws {
-        let (filter, display) = try captureFilter(from: try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true))
+        let (filter, display) = try await captureFilter()
         displayID = display
         let config = SCStreamConfiguration()
         let scale = CGFloat(filter.pointPixelScale)
@@ -253,12 +259,7 @@ final class AreaWatcher: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked 
         guard let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID else {
             throw AppError(message: "Couldn't identify that screen.")
         }
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
-            throw AppError(message: "Couldn't find that screen to record.")
-        }
-        let me = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
-        let filter = SCContentFilter(display: display, excludingApplications: me, exceptingWindows: [])
+        let (filter, _) = try await captureFilter(for: displayID)
 
         // ScreenCaptureKit measures from the display's top-left corner, in points.
         let local = CGRect(x: rect.minX - screen.frame.minX, y: screen.frame.maxY - rect.maxY, width: rect.width, height: rect.height)

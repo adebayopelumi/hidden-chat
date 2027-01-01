@@ -77,9 +77,10 @@ final class LiveTranscriber: @unchecked Sendable {
                         continue
                     }
                     var text = Self.cleaned(raw)
-                    // A forced finish occasionally garbles a short phrase into bare punctuation (",.");
-                    // fall back to the words that were showing live for the same stretch of audio.
-                    if !text.contains(where: \.isLetter), let l = live,
+                    // A forced finish occasionally garbles a short phrase into bare punctuation (",."),
+                    // or loses its first word ("I have been…" → "have been…"). Fall back to the words that were
+                    // showing live for the same stretch of audio.
+                    if let l = live, !text.contains(where: \.isLetter) || Self.lostItsStart(text, live: l.text),
                        CMTimeRangeGetIntersection(l.range, otherRange: result.range).duration.seconds > 0 {
                         text = Self.cleaned(l.text)
                     }
@@ -135,6 +136,13 @@ final class LiveTranscriber: @unchecked Sendable {
         // nothing but punctuation left
         if !t.contains(where: \.isLetter) && !t.contains(where: \.isNumber) { return "" }
         return t.prefix(1).uppercased() + t.dropFirst()
+    }
+
+    /// Whether `final` is `live` with only its first word or two missing.
+    static func lostItsStart(_ final: String, live: String) -> Bool {
+        func words(_ s: String) -> [String] { s.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" && $0 != "’" }.map(String.init) }
+        let f = words(final), l = words(live), missing = l.count - f.count
+        return f.count >= 2 && (1...2).contains(missing) && Array(l.dropFirst(missing)) == f
     }
 
     private static func rms(_ buffer: AVAudioPCMBuffer) -> Float {

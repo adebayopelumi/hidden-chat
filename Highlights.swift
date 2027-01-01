@@ -179,7 +179,7 @@ final class Highlighter {
         panel.sharingType = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
-        let background = SurfaceView(fill: Theme.raised, border: Theme.borderStrong, radius: 10)
+        let background = SurfaceView(fill: Theme.solidRaised, border: Theme.borderStrong, radius: 10)
         let ok = ThemedButton("Solve", symbol: "checkmark", style: .primary)
         ok.compact = true
         ok.toolTip = "Solve this"
@@ -207,7 +207,7 @@ final class Highlighter {
 
     /// A sample box with its buttons, for checking the look (HIDDENCHAT_SNAPSHOT).
     func demoView() -> NSView {
-        let view = SurfaceView(fill: Theme.main)
+        let view = SurfaceView(fill: Theme.solid)
         view.frame = NSRect(x: 0, y: 0, width: 420, height: 120)
         let text = NSTextField(labelWithString: "What is the capital of Australia?")
         text.font = .systemFont(ofSize: 15)

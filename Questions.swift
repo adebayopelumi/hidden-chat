@@ -50,6 +50,72 @@ enum QuestionDetector {
     }
 }
 
+/// What's been said since the last question was sent, as shown in the input box while listening.
+/// The mic often hears the call too; words that arrive twice are kept once, as the call's.
+struct SpeechDraft {
+    private struct Piece { let id: Int; let speaker: String; let text: String }
+
+    /// Older sentences drop out of the box beyond this. The AI still gets them, in the transcript.
+    static let maxCharacters = 1000
+    private var pieces: [Piece] = []             // finished sentences
+    private var partials: [String: String] = [:]  // per speaker: the sentence still being said
+    private var used: Set<String> = []           // speakers whose current sentence was already sent, so its end is ignored
+    private(set) var lastID = 0
+
+    mutating func hear(_ speaker: String, partial text: String) {
+        if !used.contains(speaker) { partials[speaker] = text }
+    }
+
+    mutating func hear(_ speaker: String, final text: String) {
+        partials[speaker] = nil
+        guard used.remove(speaker) == nil, !text.isEmpty else { return }
+        lastID += 1
+        let piece = Piece(id: lastID, speaker: speaker, text: text)
+        if let twin = pieces.suffix(3).lastIndex(where: { $0.speaker != speaker && Self.sameWords($0.text, text) }) {
+            if speaker != "Me" { pieces[twin] = piece }
+            return
+        }
+        pieces.append(piece)
+        while pieces.count > 1, finished.count > Self.maxCharacters { pieces.removeFirst() }
+    }
+
+    /// The sentence being said now. When both sides seem to talk at once it's usually the mic hearing the call.
+    private var current: (speaker: String, text: String)? {
+        let speaking = partials.filter { !$0.value.isEmpty }
+        guard let (speaker, text) = speaking.first(where: { $0.key != "Me" }) ?? speaking.first,
+              !pieces.suffix(3).contains(where: { $0.speaker != speaker && Self.sameWords($0.text, text) }) else { return nil }
+        return (speaker, text)
+    }
+
+    var finished: String { pieces.map(\.text).joined(separator: " ") }
+    var unfinished: String { current?.text ?? "" }
+    var text: String { [finished, unfinished].filter { !$0.isEmpty }.joined(separator: " ") }
+    var isEmpty: Bool { text.isEmpty }
+    /// Whether any of it was said by someone else (computer audio).
+    var includesOthers: Bool { pieces.contains { $0.speaker != "Me" } || (current.map { $0.speaker != "Me" } ?? false) }
+
+    /// Drops everything, including the rest of a sentence still being said.
+    mutating func clear() {
+        used.formUnion(partials.filter { !$0.value.isEmpty }.keys)
+        partials = [:]
+        pieces = []
+    }
+
+    /// A new listening session: nothing heard, and nothing left over from the last one.
+    mutating func restart() {
+        clear()
+        used = []
+    }
+
+    /// Drops the finished sentences up to `id`: they've been asked. What's been said since stays.
+    mutating func take(through id: Int) { pieces.removeAll { $0.id <= id } }
+
+    /// Short replies ("I think so") share words with almost anything, so only longer sentences count as the same.
+    private static func sameWords(_ a: String, _ b: String) -> Bool {
+        min(a.split(separator: " ").count, b.split(separator: " ").count) >= 4 && QuestionDetector.similarity(a, b) > 0.7
+    }
+}
+
 /// Typed or spoken instructions about where to look, e.g. "read the left side of the screen".
 enum ScreenCommand: Equatable {
     enum Side: String { case left, right, top, bottom }
